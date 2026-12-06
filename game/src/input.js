@@ -1,4 +1,9 @@
-// input.js — mouse position/clicks and game keys (1/2/3, Esc, M, R).
+// input.js — mouse position/clicks and the game keys (1/2/3 pick a hotspot,
+// Esc closes dialogue, M mutes, R restarts). Tracks state only; main.js
+// wires its own listeners and acts on the game, so this class is a
+// standalone tracker that nothing in the loop depends on.
+const GAME_KEYS = new Set(['1', '2', '3', 'Escape', 'm', 'r']);
+
 export class Input {
   constructor(canvas) {
     this.mouseX = 0;
@@ -7,27 +12,26 @@ export class Input {
     this.clickX = 0;
     this.clickY = 0;
     this.keys = new Set();
+    this._canvas = canvas;
+    this._bind();
+  }
 
-    const preventKeys = new Set(['1', '2', '3', 'Escape', 'm', 'r']);
-
+  _bind() {
+    const canvas = this._canvas;
     canvas.addEventListener('mousemove', (e) => {
-      const rect = canvas.getBoundingClientRect();
-      this.mouseX = e.clientX - rect.left;
-      this.mouseY = e.clientY - rect.top;
+      const box = canvas.getBoundingClientRect();
+      this.mouseX = e.clientX - box.left;
+      this.mouseY = e.clientY - box.top;
     });
-
     canvas.addEventListener('click', (e) => {
-      const rect = canvas.getBoundingClientRect();
-      this.clickX = e.clientX - rect.left;
-      this.clickY = e.clientY - rect.top;
+      const box = canvas.getBoundingClientRect();
+      this.clickX = e.clientX - box.left;
+      this.clickY = e.clientY - box.top;
       this.clicked = true;
     });
-
-    const win = (canvas.ownerDocument && canvas.ownerDocument.defaultView) || window;
-    win.addEventListener('keydown', (e) => {
-      if (preventKeys.has(e.key)) {
-        e.preventDefault();
-      }
+    const view = (canvas.ownerDocument && canvas.ownerDocument.defaultView) || window;
+    view.addEventListener('keydown', (e) => {
+      if (GAME_KEYS.has(e.key)) e.preventDefault();
       this.keys.add(e.key);
     });
   }
@@ -43,11 +47,9 @@ export class Input {
   }
 
   wasPressed(key) {
-    if (this.keys.has(key)) {
-      this.keys.delete(key);
-      return true;
-    }
-    return false;
+    if (!this.keys.has(key)) return false;
+    this.keys.delete(key);
+    return true;
   }
 
   clear() {
