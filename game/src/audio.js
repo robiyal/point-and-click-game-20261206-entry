@@ -1,5 +1,8 @@
-// audio.js — synthesized Web Audio sounds only (no audio files): click,
-// dialogue blip, key jingle, letter rustle, win chime. Lazy init on gesture.
+// audio.js — synthesized Web Audio only, no sound files: click, dialogue
+// blip, key jingle, letter rustle, win chime. The context is created lazily
+// on the first user gesture so the page never needs autoplay permission,
+// and every sound is a short note with a fast attack and an exponential
+// fade through one quiet master gain.
 export class Synth {
   constructor() {
     this.ctx = null;
@@ -10,113 +13,88 @@ export class Synth {
 
   ensure() {
     if (this.ctx) {
-      if (this.ctx.state === "suspended") this.ctx.resume();
+      if (this.ctx.state === 'suspended') void this.ctx.resume();
       return this.ctx;
     }
-
     const AC = globalThis.AudioContext || globalThis.webkitAudioContext;
     if (!AC) return null;
-
     this.ctx = new AC();
     this.master = this.ctx.createGain();
     this.master.gain.value = this.muted ? 0 : 0.2;
     this.master.connect(this.ctx.destination);
     this.ready = true;
-
-    if (this.ctx.state === "suspended") this.ctx.resume();
+    if (this.ctx.state === 'suspended') void this.ctx.resume();
     return this.ctx;
   }
 
-  tone(freq, dur = 0.1, type = "sine", vol = 0.2, when) {
+  // One short note, starting `delay` seconds from now (relative delays,
+  // not absolute times, so a melody is just a list of offsets).
+  note(freq, dur, type, vol, delay) {
     if (!this.ctx || !this.master) return;
-
-    const t = Math.max(when ?? this.ctx.currentTime, this.ctx.currentTime);
+    const start = this.ctx.currentTime + (delay || 0);
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
-
-    osc.type = type;
-    osc.frequency.setValueAtTime(freq, t);
-
-    gain.gain.setValueAtTime(0, t);
-    gain.gain.linearRampToValueAtTime(vol, t + 0.01);
-    gain.gain.exponentialRampToValueAtTime(0.0001, t + dur);
-
-    osc.connect(gain).connect(this.master);
-    osc.start(t);
-    osc.stop(t + dur + 0.02);
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(freq, start);
+    gain.gain.setValueAtTime(0, start);
+    gain.gain.linearRampToValueAtTime(vol, start + 0.01);
+    gain.gain.exponentialRampToValueAtTime(0.0001, start + dur);
+    osc.connect(gain);
+    gain.connect(this.master);
+    osc.start(start);
+    osc.stop(start + dur + 0.02);
   }
 
   clickTick() {
-    this.tone(660, 0.05, "square", 0.3);
+    this.note(660, 0.05, 'square', 0.3, 0);
   }
 
   dialogueBlip() {
     if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    this.tone(520, 0.06, "sine", 0.25, now);
-    this.tone(520, 0.06, "sine", 0.25, now + 0.1);
+    this.note(520, 0.06, 'sine', 0.25, 0);
+    this.note(520, 0.06, 'sine', 0.25, 0.1);
   }
 
   keyJingle() {
     if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    [523, 659, 784].forEach((freq, i) => {
-      this.tone(freq, 0.12, "sine", 0.25, now + i * 0.12);
-    });
+    [523, 659, 784].forEach((f, i) => this.note(f, 0.12, 'sine', 0.25, i * 0.12));
   }
 
   letterRustle() {
     if (!this.ctx || !this.master) return;
-
-    const now = this.ctx.currentTime;
     const dur = 0.25;
-    const buffer = this.ctx.createBuffer(
-      1,
-      Math.floor(this.ctx.sampleRate * dur),
-      this.ctx.sampleRate
-    );
+    const len = Math.floor(this.ctx.sampleRate * dur);
+    const buffer = this.ctx.createBuffer(1, len, this.ctx.sampleRate);
     const data = buffer.getChannelData(0);
-
-    for (let i = 0; i < data.length; i++) {
-      data[i] = Math.random() * 2 - 1;
-    }
-
-    const source = this.ctx.createBufferSource();
-    source.buffer = buffer;
-
+    for (let i = 0; i < len; i++) data[i] = Math.random() * 2 - 1;
+    const src = this.ctx.createBufferSource();
+    src.buffer = buffer;
     const filter = this.ctx.createBiquadFilter();
-    filter.type = "bandpass";
+    filter.type = 'bandpass';
     filter.frequency.value = 1500;
     filter.Q.value = 0.8;
-
     const gain = this.ctx.createGain();
+    const now = this.ctx.currentTime;
     gain.gain.setValueAtTime(0, now);
     gain.gain.linearRampToValueAtTime(0.2, now + 0.01);
     gain.gain.exponentialRampToValueAtTime(0.0001, now + dur);
-
-    source.connect(filter).connect(gain).connect(this.master);
-    source.start(now);
-    source.stop(now + dur);
+    src.connect(filter);
+    filter.connect(gain);
+    gain.connect(this.master);
+    src.start(now);
+    src.stop(now + dur);
   }
 
   winChime() {
     if (!this.ctx) return;
-    const now = this.ctx.currentTime;
-    [523, 659, 784, 1046].forEach((freq, i) => {
-      this.tone(freq, 0.2, "triangle", 0.25, now + i * 0.2);
-    });
+    [523, 659, 784, 1046].forEach((f, i) => this.note(f, 0.2, 'triangle', 0.25, i * 0.2));
   }
 
   toggleMute() {
     this.muted = !this.muted;
-
     if (this.master && this.ctx) {
-      this.master.gain.setValueAtTime(
-        this.muted ? 0 : 0.2,
-        this.ctx.currentTime
-      );
+      this.master.gain.setValueAtTime(this.muted ? 0 : 0.2, this.ctx.currentTime);
     }
-
     return this.muted;
   }
 }
