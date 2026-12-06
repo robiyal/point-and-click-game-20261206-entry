@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<!-- KANTOR POS HANTU — Surat Terakhir. Canvas 1280x720, module main.js, inline CSS only, no network. -->
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>KANTOR POS HANTU — Surat Terakhir</title>
+<link rel="icon" href="data:,">
+<style>
+  :root {
+    --bg: #1F130B;
+    --ink: #EADBC8;
+    --muted: #B9A48C;
+    --line: #3A2A1C;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Segoe UI", Tahoma, Verdana, Arial, sans-serif;
+  }
+
+  body {
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 14px;
+    padding: 24px 16px;
+  }
+
+  #game {
+    display: block;
+    width: 1280px;
+    height: 720px;
+    max-width: 100%;
+    height: auto;
+    background: #120B06;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    box-shadow: 0 18px 50px rgba(0, 0, 0, 0.55);
+    image-rendering: auto;
+    touch-action: manipulation;
+  }
+
+  .hint-bar {
+    width: 1280px;
+    max-width: 100%;
+    padding: 10px 14px;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    background: rgba(255, 255, 255, 0.03);
+    color: var(--muted);
+    font-size: 14px;
+    line-height: 1.45;
+    text-align: center;
+    letter-spacing: 0.2px;
+  }
+
+  .footer {
+    width: 1280px;
+    max-width: 100%;
+    color: #8C7862;
+    font-size: 12px;
+    line-height: 1.4;
+    text-align: center;
+  }
+
+  @media (max-width: 700px) {
+    body {
+      padding: 12px 10px;
+      gap: 10px;
+    }
+
+    .hint-bar {
+      font-size: 12.5px;
+      padding: 8px 10px;
+    }
+
+    .footer {
+      font-size: 11px;
+    }
+  }
+</style>
+</head>
+<body>
+  <canvas id="game" width="1280" height="720" aria-label="Kantor Pos Hantu — Surat Terakhir"></canvas>
+
+  <div class="hint-bar" role="note">
+    Klik kotak dialog untuk lanjut — klik hotspot untuk berinteraksi — tombol 1/2/3 pilih hotspot, Esc tutup dialog, M bisu, R ulangi
+  </div>
+
+  <div class="footer">
+    Game point-and-click orisinal — Kantor Pos Hantu, dibuat dengan canvas 2D.
+  </div>
+
+  <script type="module" src="./src/main.js"></script>
+</body>
+</html>
