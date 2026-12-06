@@ -1,331 +1,357 @@
-// main.js — game loop and wiring: click hotspot -> Pak Pos walks there ->
-// action runs on arrival (walk and use answer at once). Puzzle chain:
-// stamp (mailbox) -> show Pak Pos -> key -> drawer -> win. ?shot= poses
-// render one deterministic frame for screenshots.
+// main.js — wiring for KANTOR POS HANTU: owns the game object, the
+// fixed-step loop, and the input dispatch. Clicks are classified first
+// (dialogue box / hotspot / Pak Pos / nothing) and then acted on, so the
+// random-click guard lives in one place. The puzzle chain itself lives in
+// the logic files: the mailbox hands out the stamp, Pak Pos remembers the
+// stamp and hands out the drawer key, the drawer ends the game. ?shot=
+// poses render one frozen frame for screenshots.
 import { buildScene, pointInRect } from './world.js';
 import { Hotspots } from './hotspots.js';
 import { Dialogue } from './dialogue.js';
 import { Inventory } from './inventory.js';
 import { GhostPostman, Cat } from './character.js';
 import {
-    drawScene,
-    drawCharacter,
-    drawHotspots,
-    drawDialogue,
-    drawInventory,
-    drawTitle,
-    drawWin,
-    drawCursor,
-    drawHint
+  drawScene,
+  drawCharacter,
+  drawHotspots,
+  drawDialogue,
+  drawInventory,
+  drawTitle,
+  drawWin,
+  drawCursor,
+  drawHint
 } from './render.js';
 import { Input } from './input.js';
 import { Synth } from './audio.js';
 import { SHOT_POSES } from './shots.js';
 
-// ---- canvas & context -------------------------------------------------------
-const canvas = document.getElementById('game');
-canvas.style.cursor = 'none';
-const ctx = canvas.getContext('2d');
+// ---- wiring constants (numbers the renderer and the logic files agree on)
+const FRAME_MS = 1000 / 60;
+const SCENE_SEED = 7;
+const HINT_TEXT =
+  'Klik kotak dialog untuk lanjut — klik hotspot untuk berinteraksi — 1/2/3 pilih, Esc tutup dialog';
+const DIALOG_BOX = { x: 120, y: 590, w: 1160, h: 110 };
+const GHOST_TOUCH_X = 120;
+const GHOST_TOUCH_Y = { min: 300, max: 620 };
+const CURSOR_PARK = { x: 1180, y: 660 };
+const SPOT_KEYS = ['mailbox', 'wallClock', 'drawer'];
 
-// ---- game objects -----------------------------------------------------------
-let scene = buildScene(7);
-let hotspots = new Hotspots();
-let dialogue = new Dialogue();
-let inventory = new Inventory();
-let postman = new GhostPostman();
-let cat = new Cat();
-let input = new Input(canvas);
-let synth = new Synth();
-
-// ---- state ------------------------------------------------------------------
-let state = 'title'; // 'title' | 'playing' | 'won'
-let hoverId = null;
-let hint = 'Klik kotak dialog untuk lanjut — klik hotspot untuk berinteraksi — 1/2/3 pilih, Esc tutup dialog';
-let time = 0;
-let mouseX = 0;
-let mouseY = 0;
-let lastTimestamp = null;
-const STEP = 1000 / 60;
-
-// ---- helpers ----------------------------------------------------------------
-function resetGame() {
-    scene = buildScene(7);
-    hotspots = new Hotspots();
-    dialogue = new Dialogue();
-    inventory = new Inventory();
-    postman = new GhostPostman();
-    cat = new Cat();
-    input.clear();
-    state = 'title';
-    hoverId = null;
-    time = 0;
-}
-
-function getHotspotAt(x, y) {
-    for (const hs of hotspots.list()) {
-        if (pointInRect(x, y, hs.rect)) return hs;
-    }
-    return null;
-}
-
-function isOverPostman(x, y) {
-    return Math.abs(x - postman.x) <= 120 && y >= 300 && y <= 620;
-}
-
-function walkTargetX(hs) {
-    // Stop BESIDE the hotspot, never inside it: otherwise Pak Pos stands
-    // inside the hotspot rect and a click on him hits the hotspot instead.
-    if (hs.id === 'mailbox') return hs.rect.x + hs.rect.w + 90;
-    if (hs.id === 'wallClock') return hs.rect.x - 90;
-    return hs.rect.x - 130; // drawer: stand left of the desk drawer
-}
-
-function handleHotspotAction(hs) {
-    switch (hs.id) {
-        case 'mailbox':
-            if (!inventory.has('stamp')) {
-                inventory.add('stamp');
-                dialogue.talk('mailbox');
-                synth.letterRustle();
-            } else {
-                dialogue.talk('mailboxLook');
-            }
-            hotspots.markUsed('mailbox');
-            break;
-        case 'wallClock':
-            dialogue.talk('clock');
-            synth.dialogueBlip();
-            hotspots.markUsed('wallClock');
-            break;
-        case 'drawer':
-            if (!inventory.has('drawerKey')) {
-                dialogue.talk('drawer', { hasKey: false });
-            } else {
-                state = 'won';
-                dialogue.talk('win');
-                synth.winChime();
-                synth.letterRustle();
-                hotspots.markUsed('drawer');
-            }
-            break;
-        default:
-            break;
-    }
-}
-
-function walkAndUse(targetX, onArrive) {
-    postman.walkTo(targetX, () => {
-        if (onArrive) onArrive();
-    });
-}
-
-function startPlaying() {
-    state = 'playing';
-    dialogue.close();
-}
-
-function advanceDialogue() {
-    dialogue.advance();
-}
-
-function closeDialogue() {
-    dialogue.close();
-}
-
-function muteToggle() {
-    synth.toggleMute();
-}
-
-function restart() {
-    resetGame();
-}
-
-function hotspotDrawList() {
-    return hotspots.list().map((h) => ({
-        id: h.id,
-        label: h.label,
-        x: h.x,
-        y: h.y,
-        w: h.w,
-        h: h.h
-    }));
-}
-
-function inventorySlots() {
-    return [inventory.slots[0] || null, inventory.slots[1] || null];
-}
-
-// ---- input handling ---------------------------------------------------------
-canvas.addEventListener('mousemove', (e) => {
-    const rect = canvas.getBoundingClientRect();
-    mouseX = e.clientX - rect.left;
-    mouseY = e.clientY - rect.top;
-});
-canvas.addEventListener('click', (e) => {
-    synth.ensure();
-    const rect = canvas.getBoundingClientRect();
-    const cx = e.clientX - rect.left;
-    const cy = e.clientY - rect.top;
-    mouseX = cx;
-    mouseY = cy;
-    if (state === 'title') {
-        startPlaying();
-        return;
-    }
-    if (state !== 'playing') return;
-
-    if (dialogue.active) {
-        // Only clicks INSIDE the dialogue box advance it: clicks elsewhere
-        // are ignored, so dialogue cannot be skipped by accident — and a
-        // random clicker cannot brute-force the puzzle chain (audit rule:
-        // random-walk win rate must stay under 10%).
-        if (cx >= 120 && cx <= 1280 && cy >= 590 && cy <= 700) {
-            advanceDialogue();
-            synth.dialogueBlip();
-        }
-        return;
-    }
-
-    const hs = getHotspotAt(cx, cy);
-    if (hs) {
-        const targetX = walkTargetX(hs);
-        walkAndUse(targetX, () => handleHotspotAction(hs));
-        return;
-    }
-
-    if (isOverPostman(cx, cy)) {
-        if (!inventory.has('stamp')) {
-            dialogue.talk('postman', { hasStamp: false });
-            synth.dialogueBlip();
-        } else if (!dialogue.gotKey) {
-            inventory.add('drawerKey');
-            dialogue.talk('postman', { hasStamp: true });
-            synth.keyJingle();
-        } else {
-            dialogue.talk('postman', { hasStamp: true });
-            synth.dialogueBlip();
-        }
-    }
-});
-window.addEventListener('keydown', (e) => {
-    if (e.repeat) return;
-    switch (e.key) {
-        case '1':
-        case '2':
-        case '3': {
-            if (state !== 'playing' || dialogue.active) return;
-            const ids = ['mailbox', 'wallClock', 'drawer'];
-            const target = hotspots.getById(ids[Number(e.key) - 1]);
-            if (target) {
-                const targetX = walkTargetX(target);
-                walkAndUse(targetX, () => handleHotspotAction(target));
-            }
-            break;
-        }
-        case 'Escape':
-            if (dialogue.active) closeDialogue();
-            break;
-        case ' ':
-        case 'Enter':
-            e.preventDefault();
-            if (dialogue.active) advanceDialogue();
-            break;
-        case 'm':
-        case 'M':
-            muteToggle();
-            break;
-        case 'r':
-        case 'R':
-            restart();
-            break;
-        default:
-            break;
-    }
-});
-
-// ---- update -----------------------------------------------------------------
-function update(dt) {
-    time += dt;
-
-    // hover detection
-    hoverId = null;
-    const hs = getHotspotAt(mouseX, mouseY);
-    if (hs) {
-        hoverId = hs.id;
-    } else if (isOverPostman(mouseX, mouseY)) {
-        hoverId = 'postman';
-    }
-
-    // character update (dt in seconds)
-    postman.update(dt / 1000);
-    cat.update(dt / 1000);
-}
-
-function render() {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    drawScene(ctx, scene);
-    drawHotspots(ctx, hotspotDrawList(), hoverId);
-    drawCharacter(ctx, postman, cat, time);
-    drawInventory(ctx, inventorySlots());
-    if (dialogue.active && state !== 'won') {
-        drawDialogue(ctx, dialogue.current(), 'PAK POS');
-    }
-    if (state === 'title') drawTitle(ctx);
-    if (state === 'won') drawWin(ctx);
-    const cursorMode = (() => {
-        if (dialogue.active) return 'look';
-        if (hoverId === 'postman' && inventory.has('stamp')) return 'use';
-        if (hoverId) return 'look';
-        return 'walk';
-    })();
-    drawCursor(ctx, mouseX, mouseY, cursorMode);
-    if (!dialogue.active) drawHint(ctx, hint);
-}
-
-// ---- main loop --------------------------------------------------------------
-function loop(timestamp) {
-    if (lastTimestamp === null) lastTimestamp = timestamp;
-    let delta = timestamp - lastTimestamp;
-    lastTimestamp = timestamp;
-    while (delta >= STEP) {
-        update(STEP);
-        delta -= STEP;
-    }
-    render();
-    requestAnimationFrame(loop);
-}
-
-// ---- screenshot / shot mode -------------------------------------------------
-const urlParams = new URLSearchParams(window.location.search);
-const shot = urlParams.get('shot');
-if (shot && SHOT_POSES[shot]) {
-    const api = {
-        setState: (s) => { state = s; },
-        inventory,
-        dialogue,
-        postman,
-        hotspots,
-        win: () => state === 'won'
-    };
-    SHOT_POSES[shot](api);
-    // Park the custom cursor bottom-right, off the hero, so shots never
-    // show it sitting on Pak Pos' face.
-    mouseX = 1180;
-    mouseY = 660;
-    render();
-} else {
-    requestAnimationFrame(loop);
-}
-
-// ---- expose for playtests ----------------------------------------------------
-window.__game = {
-    state: () => state,
-    inventory,
-    dialogue,
-    postman,
-    hotspots,
-    win: () => state === 'won'
+// Where Pak Pos stops next to a spot, so he never stands inside the rect he
+// just walked to — a click on him would then hit the spot instead of him.
+const PARK_BESIDE = {
+  mailbox: (r) => r.x + r.w + 90,
+  wallClock: (r) => r.x - 90,
+  drawer: (r) => r.x - 130
 };
 
-// ---- export ------------------------------------------------------------------
-export { resetGame };
+// Keyboard dispatch: key -> what the game does with it. Space/Enter always
+// preventDefault (they scroll the page otherwise); the number keys only act
+// while playing with no dialogue open.
+const KEY_BINDINGS = {
+  1: (g) => g.useSpotNumber(0),
+  2: (g) => g.useSpotNumber(1),
+  3: (g) => g.useSpotNumber(2),
+  Escape: (g) => {
+    if (g.talk.active) g.talk.close();
+  },
+  ' ': (g) => {
+    if (g.talk.active) g.talk.advance();
+  },
+  Enter: (g) => {
+    if (g.talk.active) g.talk.advance();
+  },
+  m: (g) => g.sounds.toggleMute(),
+  M: (g) => g.sounds.toggleMute(),
+  r: (g) => g.freshStart(),
+  R: (g) => g.freshStart()
+};
+
+class PostOfficeGame {
+  constructor(canvas) {
+    this.canvas = canvas;
+    canvas.style.cursor = 'none';
+    this.ctx = canvas.getContext('2d');
+    this.sounds = new Synth();
+    this.ears = new Input(canvas);
+    this.pointer = { x: 0, y: 0 };
+    this.lastTick = null;
+    this.freshStart();
+    this.attachListeners();
+  }
+
+  // Rebuild every subsystem from scratch and go back to the title screen.
+  // Pointer position, sounds and the loop clock are intentionally left
+  // alone: a restart is a fresh room, not a fresh page.
+  freshStart() {
+    this.room = buildScene(SCENE_SEED);
+    this.spots = new Hotspots();
+    this.talk = new Dialogue();
+    this.bag = new Inventory();
+    this.ghost = new GhostPostman();
+    this.pet = new Cat();
+    this.ears.clear();
+    this.phase = 'title';
+    this.hovered = null;
+    this.clockMs = 0;
+  }
+
+  attachListeners() {
+    this.canvas.addEventListener('mousemove', (e) => this.onPointerMove(e));
+    this.canvas.addEventListener('click', (e) => this.onPointerDown(e));
+    window.addEventListener('keydown', (e) => this.onKey(e));
+  }
+
+  // ---- input ---------------------------------------------------------------
+
+  onPointerMove(e) {
+    const box = this.canvas.getBoundingClientRect();
+    this.pointer.x = e.clientX - box.left;
+    this.pointer.y = e.clientY - box.top;
+  }
+
+  onPointerDown(e) {
+    this.sounds.ensure();
+    this.onPointerMove(e);
+    if (this.phase === 'title') {
+      this.phase = 'playing';
+      this.talk.close();
+      return;
+    }
+    if (this.phase !== 'playing') return;
+    this.actOnPointer(this.classifyPointer(this.pointer.x, this.pointer.y));
+  }
+
+  onKey(e) {
+    if (e.repeat) return;
+    const binding = KEY_BINDINGS[e.key];
+    if (!binding) return;
+    if (e.key === ' ' || e.key === 'Enter') e.preventDefault();
+    binding(this);
+  }
+
+  // One shared "is this point on Pak Pos" test: a wide, tall box around
+  // the ghost, used both for clicks and for the hover glow.
+  touchesGhost(x, y) {
+    return (
+      Math.abs(x - this.ghost.x) <= GHOST_TOUCH_X &&
+      y >= GHOST_TOUCH_Y.min &&
+      y <= GHOST_TOUCH_Y.max
+    );
+  }
+
+  // A click is first classified, then acted on. While a dialogue is open
+  // the only click that does anything is one inside the dialogue box:
+  // stray clicks are swallowed, so dialogue cannot be skipped by accident
+  // and a random clicker cannot brute-force the puzzle chain.
+  classifyPointer(x, y) {
+    if (this.talk.active) {
+      return pointInRect(x, y, DIALOG_BOX) ? { kind: 'dialogue' } : { kind: 'none' };
+    }
+    const spot = this.spots.list().find((s) => pointInRect(x, y, s.rect));
+    if (spot) return { kind: 'spot', spot };
+    if (this.touchesGhost(x, y)) return { kind: 'ghost' };
+    return { kind: 'none' };
+  }
+
+  actOnPointer(target) {
+    if (target.kind === 'dialogue') {
+      this.talk.advance();
+      this.sounds.dialogueBlip();
+    } else if (target.kind === 'spot') {
+      this.sendGhostTo(target.spot);
+    } else if (target.kind === 'ghost') {
+      this.greetGhost();
+    }
+  }
+
+  // ---- puzzle ---------------------------------------------------------------
+
+  sendGhostTo(spot) {
+    const park = PARK_BESIDE[spot.id];
+    const stopX = park ? park(spot.rect) : spot.rect.x - 130;
+    this.ghost.walkTo(stopX, () => this.visitSpot(spot));
+  }
+
+  // What happens when Pak Pos arrives at each spot, as a table so the chain
+  // reads as data: the mailbox hands out the stamp, the clock only talks,
+  // the drawer ends the game once the key exists.
+  visitSpot(spot) {
+    const visits = {
+      mailbox: () => {
+        if (!this.bag.has('stamp')) {
+          this.bag.add('stamp');
+          this.talk.talk('mailbox');
+          this.sounds.letterRustle();
+        } else {
+          this.talk.talk('mailboxLook');
+        }
+        this.spots.markUsed('mailbox');
+      },
+      wallClock: () => {
+        this.talk.talk('clock');
+        this.sounds.dialogueBlip();
+        this.spots.markUsed('wallClock');
+      },
+      drawer: () => {
+        if (!this.bag.has('drawerKey')) {
+          this.talk.talk('drawer', { hasKey: false });
+        } else {
+          this.phase = 'won';
+          this.talk.talk('win');
+          this.sounds.winChime();
+          this.sounds.letterRustle();
+          this.spots.markUsed('drawer');
+        }
+      }
+    };
+    const run = visits[spot.id];
+    if (run) run();
+  }
+
+  // Pak Pos remembers: no stamp yet he turns you away; first time with the
+  // stamp he hands over the drawer key and never forgets you after that.
+  greetGhost() {
+    if (!this.bag.has('stamp')) {
+      this.talk.talk('postman', { hasStamp: false });
+      this.sounds.dialogueBlip();
+      return;
+    }
+    if (!this.talk.gotKey) {
+      this.bag.add('drawerKey');
+      this.talk.talk('postman', { hasStamp: true });
+      this.sounds.keyJingle();
+      return;
+    }
+    this.talk.talk('postman', { hasStamp: true });
+    this.sounds.dialogueBlip();
+  }
+
+  useSpotNumber(n) {
+    if (this.phase !== 'playing' || this.talk.active) return;
+    const spot = this.spots.getById(SPOT_KEYS[n]);
+    if (spot) this.sendGhostTo(spot);
+  }
+
+  // ---- update + paint ---------------------------------------------------------
+
+  tick(dtMs) {
+    this.clockMs += dtMs;
+    this.hovered = this.hoverUnderPointer();
+    this.ghost.update(dtMs / 1000);
+    this.pet.update(dtMs / 1000);
+  }
+
+  hoverUnderPointer() {
+    const spot = this.spots.list().find((s) => pointInRect(this.pointer.x, this.pointer.y, s.rect));
+    if (spot) return spot.id;
+    return this.touchesGhost(this.pointer.x, this.pointer.y) ? 'postman' : null;
+  }
+
+  // The exact draw order is load-bearing for the staged screenshots: scene,
+  // hotspot outlines, characters, inventory strip, dialogue, title/win
+  // overlay, cursor, hint bar.
+  paint() {
+    const ctx = this.ctx;
+    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    drawScene(ctx, this.room);
+    drawHotspots(ctx, this.spotView(), this.hovered);
+    drawCharacter(ctx, this.ghost, this.pet, this.clockMs);
+    drawInventory(ctx, this.bagView());
+    if (this.talk.active && this.phase !== 'won') {
+      drawDialogue(ctx, this.talk.current(), 'PAK POS');
+    }
+    if (this.phase === 'title') drawTitle(ctx);
+    if (this.phase === 'won') drawWin(ctx);
+    drawCursor(ctx, this.pointer.x, this.pointer.y, this.pointerShape());
+    if (!this.talk.active) drawHint(ctx, HINT_TEXT);
+  }
+
+  // Flat view for the renderer: id + label + flat x/y/w/h, in list order.
+  spotView() {
+    return this.spots.list().map((s) => ({
+      id: s.id,
+      label: s.label,
+      x: s.x,
+      y: s.y,
+      w: s.w,
+      h: s.h
+    }));
+  }
+
+  // Always exactly two slots; empty ones render as dashed outlines.
+  bagView() {
+    return [this.bag.slots[0] || null, this.bag.slots[1] || null];
+  }
+
+  pointerShape() {
+    if (this.talk.active) return 'look';
+    if (this.hovered === 'postman' && this.bag.has('stamp')) return 'use';
+    if (this.hovered) return 'look';
+    return 'walk';
+  }
+
+  // Fixed-step loop: the same FRAME_MS slice every tick, leftover time
+  // carried over, so the walk speed never depends on frame rate.
+  run() {
+    const step = (now) => {
+      if (this.lastTick === null) this.lastTick = now;
+      let left = now - this.lastTick;
+      this.lastTick = now;
+      while (left >= FRAME_MS) {
+        this.tick(FRAME_MS);
+        left -= FRAME_MS;
+      }
+      this.paint();
+      requestAnimationFrame(step);
+    };
+    requestAnimationFrame(step);
+  }
+
+  // One frozen frame for a staged screenshot: the pose forces exact state,
+  // the cursor parks bottom-right off the hero, and the clock never runs,
+  // so the same pose always paints the same pixels.
+  poseFrame(shotName) {
+    const api = {
+      setState: (s) => {
+        this.phase = s;
+      },
+      inventory: this.bag,
+      dialogue: this.talk,
+      postman: this.ghost,
+      hotspots: this.spots,
+      win: () => this.phase === 'won'
+    };
+    SHOT_POSES[shotName](api);
+    this.pointer.x = CURSOR_PARK.x;
+    this.pointer.y = CURSOR_PARK.y;
+    this.paint();
+  }
+}
+
+// ---- boot --------------------------------------------------------------------
+const canvas = document.getElementById('game');
+const game = new PostOfficeGame(canvas);
+
+const params = new URLSearchParams(window.location.search);
+const shot = params.get('shot');
+if (shot && SHOT_POSES[shot]) {
+  game.poseFrame(shot);
+} else {
+  game.run();
+}
+
+// ---- debug handle for the headless playtests ----------------------------------
+// state/win read the live phase; the subsystem objects are the ones this
+// game started with, exactly as the playtests expect.
+window.__game = {
+  state: () => game.phase,
+  inventory: game.bag,
+  dialogue: game.talk,
+  postman: game.ghost,
+  hotspots: game.spots,
+  win: () => game.phase === 'won'
+};
+
+export function resetGame() {
+  game.freshStart();
+}
